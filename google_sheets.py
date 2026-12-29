@@ -39,6 +39,35 @@ class GoogleSheetsClient:
                 })
         return students
 
+    async def get_identity_column(self):
+        """Возвращает [(номер_строки, значение), ...] для непустых ячеек колонки C."""
+        agc = await self.agcm.authorize()
+        ss = await agc.open_by_key(self.spreadsheet_id)
+        worksheet = await ss.get_worksheet(0)
+        rows = await worksheet.get_all_values()
+
+        result = []
+        for row_number, row in enumerate(rows[1:], start=2):
+            if not row or not row[0].strip():
+                continue
+            value = row[2].strip() if len(row) > 2 else ""
+            if value:
+                result.append((row_number, value))
+        return result
+
+    async def update_identity_cells(self, updates):
+        """updates: {номер_строки: новое_значение}; пишет значения в колонку C."""
+        if not updates:
+            return
+        agc = await self.agcm.authorize()
+        ss = await agc.open_by_key(self.spreadsheet_id)
+        worksheet = await ss.get_worksheet(0)
+        batch = [
+            {"range": f"C{row_number}", "values": [[str(value)]]}
+            for row_number, value in updates.items()
+        ]
+        await worksheet.batch_update(batch)
+
     async def get_all_students_count(self):
         """Возвращает общее количество студентов в таблице (включая тех, у кого нет username)."""
         agc = await self.agcm.authorize()

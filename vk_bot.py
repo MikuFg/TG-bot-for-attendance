@@ -7,6 +7,7 @@ from vkbottle.bot import Bot, Message, MessageEvent
 from attendance import Session, delete_session, get_session, set_session
 from config import VK_ADMIN_IDS, VK_GROUP_ID, VK_PEER_ID, VK_SPREADSHEET_ID
 from google_sheets import GoogleSheetsClient
+from vk_ids import update_table_vk_ids
 
 logger = logging.getLogger(__name__)
 gs_client = GoogleSheetsClient(VK_SPREADSHEET_ID)
@@ -188,6 +189,7 @@ def create_vk_bot(token: str) -> Bot:
                 "/start_session [название] [минут] — начать отметку\n"
                 "/stop_session — завершить досрочно\n"
                 "/status — количество отметившихся\n"
+                "/update_id — заменить никнеймы в колонке VK ID на числовые ID\n"
                 "/id — показать ваш VK ID"
             )
             return
@@ -199,7 +201,7 @@ def create_vk_bot(token: str) -> Bot:
             )
             return
 
-        if command not in ("/start_session", "/stop_session", "/status"):
+        if command not in ("/start_session", "/stop_session", "/status", "/update_id"):
             await message.answer(
                 "Неизвестная команда. Список команд: /start.\n"
                 f"Ваш VK ID: {message.from_id}"
@@ -208,6 +210,48 @@ def create_vk_bot(token: str) -> Bot:
 
         if not is_admin(message.from_id):
             await message.answer("⛔ У вас нет прав администратора.")
+            return
+
+        if command == "/update_id":
+            session = get_session(VK_PEER_ID) if VK_PEER_ID else None
+            if session and session.active:
+                await message.answer(
+                    "⚠️ Сейчас идёт активная сессия отметки. "
+                    "Завершите её перед обновлением VK ID."
+                )
+                return
+
+            await message.answer("🔄 Обновляю VK ID в таблице…")
+            try:
+                result = await update_table_vk_ids(bot.api, gs_client)
+            except Exception as e:
+                logger.exception("Ошибка при обновлении VK ID")
+                await message.answer(f"❌ Не удалось обновить VK ID: {e}")
+                return
+
+            lines = [
+                "✅ Обновление VK ID завершено",
+                f"Конвертировано: {len(result['converted'])}",
+                f"Уже были VK ID: {len(result['already'])}",
+                f"Не найдено: {len(result['not_found'])}",
+                f"Ошибок: {len(result['errors'])}",
+            ]
+            if result["converted"]:
+                pairs = ", ".join(
+                    f"{old} → {new}" for _, old, new in result["converted"][:10]
+                )
+                lines.append(f"Примеры: {pairs}")
+            if result["not_found"]:
+                missing = ", ".join(
+                    f"стр. {row}: {old}" for row, old in result["not_found"][:10]
+                )
+                lines.append(f"Не найдены: {missing}")
+            if result["errors"]:
+                faulty = ", ".join(
+                    f"стр. {row}: {old}" for row, old, _ in result["errors"][:10]
+                )
+                lines.append(f"Ошибки API: {faulty}")
+            await message.answer("\n".join(lines))
             return
 
         if VK_PEER_ID == 0:
@@ -272,6 +316,13 @@ def create_vk_bot(token: str) -> Bot:
         students_set = {s["username"] for s in students if s["username"]}
         if not students_set:
             await message.answer("❌ В таблице нет студентов с заполненным VK ID.")
+            return
+
+        if any(not student_id.isdigit() for student_id in students_set):
+            await message.answer(
+                "⚠️ В колонке VK ID есть никнеймы вместо числовых ID. "
+                "Выполните /update_id и повторите запуск."
+            )
             return
 
         try:

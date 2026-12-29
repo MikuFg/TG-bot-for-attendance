@@ -68,6 +68,16 @@ class GoogleSheetsClient:
         ]
         await worksheet.batch_update(batch)
 
+    async def get_lesson_titles(self):
+        """Непустые заголовки занятий начиная с колонки D."""
+        agc = await self.agcm.authorize()
+        ss = await agc.open_by_key(self.spreadsheet_id)
+        worksheet = await ss.get_worksheet(0)
+        rows = await worksheet.get_all_values()
+        if not rows:
+            return []
+        return [title.strip() for title in rows[0][3:] if title.strip()]
+
     async def get_all_students_count(self):
         """Возвращает общее количество студентов в таблице (включая тех, у кого нет username)."""
         agc = await self.agcm.authorize()

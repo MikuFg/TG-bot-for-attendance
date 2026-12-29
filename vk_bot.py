@@ -1,7 +1,7 @@
 import asyncio
 import logging
 
-from vkbottle import Callback, GroupEventType, Keyboard, KeyboardButtonColor
+from vkbottle import Callback, GroupEventType, Keyboard, KeyboardButtonColor, Text
 from vkbottle.bot import Bot, Message, MessageEvent
 
 from attendance import Session, delete_session, get_session, set_session
@@ -30,6 +30,97 @@ def _mark_keyboard() -> str:
         color=KeyboardButtonColor.POSITIVE,
     )
     return keyboard.get_json()
+
+
+_BTN_START = "▶️ Начать отметку"
+_BTN_STOP = "⏹ Завершить"
+_BTN_STATUS = "📊 Статус"
+_BTN_UPDATE = "🔄 Обновить VK ID"
+_BTN_HELP = "❓ Помощь"
+
+_BUTTON_COMMANDS = {
+    _BTN_START: "/choose_lesson",
+    _BTN_STOP: "/stop_session",
+    _BTN_STATUS: "/status",
+    _BTN_UPDATE: "/update_id",
+    _BTN_HELP: "/start",
+}
+_PAYLOAD_COMMANDS = {
+    "open_lessons": "/choose_lesson",
+    "stop_session": "/stop_session",
+    "status": "/status",
+    "update_id": "/update_id",
+    "help": "/start",
+    "menu": "/menu",
+}
+
+
+def _admin_keyboard() -> str:
+    keyboard = Keyboard(one_time=False, inline=False)
+    keyboard.add(
+        Text(_BTN_START, payload={"cmd": "open_lessons"}),
+        color=KeyboardButtonColor.POSITIVE,
+    )
+    keyboard.add(
+        Text(_BTN_STOP, payload={"cmd": "stop_session"}),
+        color=KeyboardButtonColor.NEGATIVE,
+    )
+    keyboard.row()
+    keyboard.add(
+        Text(_BTN_STATUS, payload={"cmd": "status"}),
+        color=KeyboardButtonColor.SECONDARY,
+    )
+    keyboard.add(
+        Text(_BTN_UPDATE, payload={"cmd": "update_id"}),
+        color=KeyboardButtonColor.SECONDARY,
+    )
+    keyboard.row()
+    keyboard.add(
+        Text(_BTN_HELP, payload={"cmd": "help"}),
+        color=KeyboardButtonColor.PRIMARY,
+    )
+    return keyboard.get_json()
+
+
+async def _reply(message: Message, text: str):
+    """Ответ администратору с клавиатурой, остальным — обычным текстом."""
+    if is_admin(message.from_id):
+        await message.answer(text, keyboard=_admin_keyboard())
+    else:
+        await message.answer(text)
+
+
+def _lessons_keyboard(titles) -> str:
+    keyboard = Keyboard(one_time=False, inline=False)
+    for index, title in enumerate(titles):
+        keyboard.add(
+            Text(title[:40], payload={"cmd": "start_lesson", "title": title}),
+            color=KeyboardButtonColor.PRIMARY,
+        )
+        if (index + 1) % 3 == 0 and index + 1 < len(titles):
+            keyboard.row()
+    keyboard.row()
+    keyboard.add(
+        Text("⬅️ Назад", payload={"cmd": "menu"}),
+        color=KeyboardButtonColor.SECONDARY,
+    )
+    return keyboard.get_json()
+
+
+async def _send_lesson_picker(message: Message):
+    try:
+        titles = await gs_client.get_lesson_titles()
+    except Exception as e:
+        logger.error("Не удалось загрузить список занятий: %s", e)
+        await _reply(message, "❌ Не удалось загрузить список занятий из таблицы.")
+        return
+    if not titles:
+        await _reply(message, "❌ В таблице нет заголовков занятий (колонки начиная с D).")
+        return
+    await message.answer(
+        "📚 Выберите занятие:",
+        keyboard=_lessons_keyboard(titles),
+    )
 
 
 def _extract_sent_message(response):
@@ -121,6 +212,7 @@ async def finalize_session(peer_id: int, bot: Bot):
         await bot.api.messages.send(
             peer_id=session.admin_chat_id,
             message="❌ Ошибка при получении списка студентов из таблицы.",
+            keyboard=_admin_keyboard(),
             random_id=0,
         )
         delete_session(peer_id)
@@ -148,6 +240,7 @@ async def finalize_session(peer_id: int, bot: Bot):
                 f"Студентов без VK ID: {students_without_id} (автоматически отсутствуют)\n"
                 f"Всего в таблице: {total_students}"
             ),
+            keyboard=_admin_keyboard(),
             random_id=0,
         )
     except Exception as e:
@@ -155,6 +248,7 @@ async def finalize_session(peer_id: int, bot: Bot):
         await bot.api.messages.send(
             peer_id=session.admin_chat_id,
             message="❌ Ошибка при обновлении таблицы.",
+            keyboard=_admin_keyboard(),
             random_id=0,
         )
     finally:
@@ -179,54 +273,97 @@ def create_vk_bot(token: str) -> Bot:
             )
             return
 
-        parts = text.split()
-        command = parts[0].lower()
+        payload = message.get_payload_json()
+        mapped_command = None
+        forced_lesson_title = None
+        if isinstance(payload, dict):
+            button_cmd = payload.get("cmd")
+            if button_cmd == "start_lesson":
+                title = str(payload.get("title") or "").strip()
+                if title:
+                    mapped_command = "/start_session"
+                    forced_lesson_title = title
+            else:
+                mapped_command = _PAYLOAD_COMMANDS.get(button_cmd)
+        if mapped_command is None:
+            mapped_command = _BUTTON_COMMANDS.get(text)
+        if mapped_command is not None:
+            parts = [mapped_command]
+            command = mapped_command
+        else:
+            parts = text.split()
+            command = parts[0].lower()
 
-        if command == "/start":
-            await message.answer(
+        if command in ("/start", "/menu"):
+            if not is_admin(message.from_id):
+                await _reply(
+                    message,
+                    "👋 Привет! Я бот для отметки посещаемости.\n"
+                    "Напишите /id, чтобы узнать свой VK ID.",
+                )
+                return
+            await _reply(
+                message,
                 "👋 Привет! Я бот для отметки посещаемости.\n\n"
                 "Команды (в личных сообщениях сообществу):\n"
-                "/start_session [название] [минут] — начать отметку\n"
+                "/start_session [название] [минут] — начать отметку "
+                "(без названия — выбрать занятие из списка)\n"
                 "/stop_session — завершить досрочно\n"
                 "/status — количество отметившихся\n"
                 "/update_id — заменить никнеймы в колонке VK ID на числовые ID\n"
-                "/id — показать ваш VK ID"
+                "/menu — показать кнопки\n"
+                "/id — показать ваш VK ID\n\n"
+                "Кнопки под полем ввода — быстрый доступ к командам.",
             )
             return
 
         if command == "/id":
-            await message.answer(
+            await _reply(message, 
                 f"Ваш VK ID: {message.from_id}\n"
                 f"peer_id этого диалога: {message.peer_id}"
             )
             return
 
-        if command not in ("/start_session", "/stop_session", "/status", "/update_id"):
-            await message.answer(
+        if command not in (
+            "/start_session",
+            "/stop_session",
+            "/status",
+            "/update_id",
+            "/choose_lesson",
+        ):
+            await _reply(message, 
                 "Неизвестная команда. Список команд: /start.\n"
                 f"Ваш VK ID: {message.from_id}"
             )
             return
 
         if not is_admin(message.from_id):
-            await message.answer("⛔ У вас нет прав администратора.")
+            await _reply(message, "⛔ У вас нет прав администратора.")
+            return
+
+        if command == "/choose_lesson":
+            session = get_session(VK_PEER_ID) if VK_PEER_ID else None
+            if session and session.active:
+                await _reply(message, "⚠️ В беседе уже активна сессия отметки.")
+                return
+            await _send_lesson_picker(message)
             return
 
         if command == "/update_id":
             session = get_session(VK_PEER_ID) if VK_PEER_ID else None
             if session and session.active:
-                await message.answer(
+                await _reply(message, 
                     "⚠️ Сейчас идёт активная сессия отметки. "
                     "Завершите её перед обновлением VK ID."
                 )
                 return
 
-            await message.answer("🔄 Обновляю VK ID в таблице…")
+            await _reply(message, "🔄 Обновляю VK ID в таблице…")
             try:
                 result = await update_table_vk_ids(bot.api, gs_client)
             except Exception as e:
                 logger.exception("Ошибка при обновлении VK ID")
-                await message.answer(f"❌ Не удалось обновить VK ID: {e}")
+                await _reply(message, f"❌ Не удалось обновить VK ID: {e}")
                 return
 
             lines = [
@@ -251,27 +388,27 @@ def create_vk_bot(token: str) -> Bot:
                     f"стр. {row}: {old}" for row, old, _ in result["errors"][:10]
                 )
                 lines.append(f"Ошибки API: {faulty}")
-            await message.answer("\n".join(lines))
+            await _reply(message, "\n".join(lines))
             return
 
         if VK_PEER_ID == 0:
-            await message.answer("❌ Ошибка: не указан VK_PEER_ID в конфигурации.")
+            await _reply(message, "❌ Ошибка: не указан VK_PEER_ID в конфигурации.")
             return
 
         if command == "/status":
             session = get_session(VK_PEER_ID)
             if not session or not session.active:
-                await message.answer("⚠️ В беседе нет активной сессии.")
+                await _reply(message, "⚠️ В беседе нет активной сессии.")
                 return
             async with session.lock:
                 count = len(session.marked_users)
-            await message.answer(f"👥 В беседе отметилось: {count} человек.")
+            await _reply(message, f"👥 В беседе отметилось: {count} человек.")
             return
 
         if command == "/stop_session":
             session = get_session(VK_PEER_ID)
             if not session or not session.active:
-                await message.answer("⚠️ В беседе нет активной сессии.")
+                await _reply(message, "⚠️ В беседе нет активной сессии.")
                 return
             await finalize_session(VK_PEER_ID, bot)
             return
@@ -279,10 +416,10 @@ def create_vk_bot(token: str) -> Bot:
         # /start_session
         session = get_session(VK_PEER_ID)
         if session and session.active:
-            await message.answer("⚠️ В беседе уже активна сессия отметки.")
+            await _reply(message, "⚠️ В беседе уже активна сессия отметки.")
             return
 
-        rest = parts[1:]
+        rest = [forced_lesson_title] if forced_lesson_title else parts[1:]
         timeout_minutes = None
         if len(rest) >= 2 and rest[-1].isdigit():
             timeout_minutes = int(rest[-1])
@@ -290,36 +427,23 @@ def create_vk_bot(token: str) -> Bot:
         lesson_title = " ".join(rest).strip() or None
 
         if lesson_title is None:
-            try:
-                lesson_title = await gs_client.get_next_unfilled_lesson_title()
-            except Exception as e:
-                logger.error("Не удалось определить следующее занятие: %s", e)
-                await message.answer(
-                    "❌ Ошибка при определении следующего занятия. "
-                    "Укажите название вручную."
-                )
-                return
-            if not lesson_title:
-                await message.answer(
-                    "❌ В таблице нет свободных занятий. Укажите название вручную."
-                )
-                return
-            await message.answer(f"🆕 Автоматически определено занятие: {lesson_title}")
+            await _send_lesson_picker(message)
+            return
 
         try:
             students = await gs_client.get_students()
         except Exception as e:
             logger.error("Не удалось загрузить студентов: %s", e)
-            await message.answer("❌ Не удалось загрузить список студентов из таблицы.")
+            await _reply(message, "❌ Не удалось загрузить список студентов из таблицы.")
             return
 
         students_set = {s["username"] for s in students if s["username"]}
         if not students_set:
-            await message.answer("❌ В таблице нет студентов с заполненным VK ID.")
+            await _reply(message, "❌ В таблице нет студентов с заполненным VK ID.")
             return
 
         if any(not student_id.isdigit() for student_id in students_set):
-            await message.answer(
+            await _reply(message, 
                 "⚠️ В колонке VK ID есть никнеймы вместо числовых ID. "
                 "Выполните /update_id и повторите запуск."
             )
@@ -338,7 +462,7 @@ def create_vk_bot(token: str) -> Bot:
             )
         except Exception as e:
             logger.error("Не удалось отправить сообщение в беседу: %s", e)
-            await message.answer(
+            await _reply(message, 
                 "❌ Ошибка при отправке сообщения в беседу. "
                 "Проверьте, что сообщество добавлено в беседу."
             )
@@ -361,7 +485,7 @@ def create_vk_bot(token: str) -> Bot:
             asyncio.create_task(auto_stop_session(VK_PEER_ID, bot, timeout_minutes * 60))
         else:
             answer += " Остановите вручную командой /stop_session."
-        await message.answer(answer)
+        await _reply(message, answer)
 
     @bot.on.raw_event(GroupEventType.MESSAGE_EVENT, dataclass=MessageEvent)
     async def handle_message_event(event: MessageEvent):

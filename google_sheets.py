@@ -1,14 +1,18 @@
 import asyncio
+import logging
+from typing import Optional
 
 import gspread_asyncio
 from google.oauth2.service_account import Credentials
 from config import GOOGLE_SHEETS_CREDENTIALS_FILE, GOOGLE_SHEETS_SPREADSHEET_ID
 
+logger = logging.getLogger(__name__)
+
 
 class GoogleSheetsClient:
-    def __init__(self):
+    def __init__(self, spreadsheet_id: Optional[str] = None):
         self.agcm = gspread_asyncio.AsyncioGspreadClientManager(self.get_creds)
-        self.spreadsheet_id = GOOGLE_SHEETS_SPREADSHEET_ID
+        self.spreadsheet_id = spreadsheet_id or GOOGLE_SHEETS_SPREADSHEET_ID
 
     def get_creds(self):
         return Credentials.from_service_account_file(
@@ -42,6 +46,29 @@ class GoogleSheetsClient:
         worksheet = await ss.get_worksheet(0)
         rows = await worksheet.get_all_values()
         return len(rows) - 1  # минус заголовок
+
+    async def get_next_unfilled_lesson_title(self) -> Optional[str]:
+        """Первое занятие (начиная с колонки D), в котором ещё нет ни одной отметки."""
+        agc = await self.agcm.authorize()
+        ss = await agc.open_by_key(self.spreadsheet_id)
+        worksheet = await ss.get_worksheet(0)
+        rows = await worksheet.get_all_values()
+        if not rows:
+            return None
+
+        header = rows[0]
+        data_rows = [row for row in rows[1:] if row and row[0].strip()]
+
+        for col_index in range(3, len(header)):
+            title = header[col_index].strip()
+            if not title:
+                continue
+            filled = any(
+                col_index < len(row) and row[col_index].strip() for row in data_rows
+            )
+            if not filled:
+                return title
+        return None
 
     async def get_next_lesson_title(self):
         """Определяет следующее занятие на основе заголовков в первой строке (начиная с колонки D)."""
@@ -78,7 +105,7 @@ class GoogleSheetsClient:
         all_rows = await worksheet.get_all_values()
 
         if not all_rows:
-            print("Таблица пуста")
+            logger.warning("Таблица пуста")
             return 0
 
         header = all_rows[0]
@@ -95,10 +122,10 @@ class GoogleSheetsClient:
             col_index = len(header) + 1
             col_letter = self._get_column_letter(col_index)
             await worksheet.update(f"{col_letter}1", lesson_title)
-            print(f"Создан новый столбец {col_letter} с названием '{lesson_title}'")
+            logger.info("Создан новый столбец %s с названием '%s'", col_letter, lesson_title)
         else:
             col_letter = self._get_column_letter(col_index)
-            print(f"Найден существующий столбец {col_letter} с названием '{lesson_title}'")
+            logger.info("Найден существующий столбец %s с названием '%s'", col_letter, lesson_title)
 
         # Формируем обновления для **ВСЕХ** строк
         updates = []
@@ -131,18 +158,17 @@ class GoogleSheetsClient:
             })
 
         if updates:
-            print(f"Отправляем {len(updates)} обновлений в Google Sheets")
-            print(f"  - Студентов с username: {students_with_username}")
-            print(f"  - Студентов без username: {students_without_username}")
-            print(f"Пример: {updates[0]}")
+            logger.info("Отправляем %d обновлений в Google Sheets", len(updates))
+            logger.info("  - Студентов с ID: %d", students_with_username)
+            logger.info("  - Студентов без ID: %d", students_without_username)
 
             try:
                 await worksheet.batch_update(updates)
-                print(f"✅ Успешно обновлено {len(updates)} ячеек")
+                logger.info("Успешно обновлено %d ячеек", len(updates))
             except Exception as e:
-                print(f"❌ Ошибка при batch_update: {e}")
+                logger.warning("Ошибка при batch_update: %s", e)
                 # Пробуем обновить по одной ячейке
-                print("Пробуем обновить по одной ячейке...")
+                logger.info("Пробуем обновить по одной ячейке...")
                 success_count = 0
                 for update in updates:
                     try:
@@ -150,10 +176,10 @@ class GoogleSheetsClient:
                         success_count += 1
                         await asyncio.sleep(0.1)
                     except Exception as cell_error:
-                        print(f"Ошибка при обновлении {update['range']}: {cell_error}")
-                print(f"Обновлено {success_count} из {len(updates)} ячеек")
+                        logger.error("Ошибка при обновлении %s: %s", update['range'], cell_error)
+                logger.info("Обновлено %d из %d ячеек", success_count, len(updates))
         else:
-            print("Нет данных для обновления")
+            logger.info("Нет данных для обновления")
 
         return students_without_username
 

@@ -1,4 +1,5 @@
 .env
 credentials.json
+.vkbottle/
 __pycache__/
 *.pyc

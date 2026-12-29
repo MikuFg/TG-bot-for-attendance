@@ -3,9 +3,17 @@ from datetime import datetime
 from typing import Dict, Optional, Set
 
 class Session:
-    def __init__(self, group_chat_id: int, message_id: int, lesson_title: str, admin_chat_id: int):
+    def __init__(
+        self,
+        group_chat_id: int,
+        message_id: int,
+        lesson_title: str,
+        admin_chat_id: int,
+        cmid: Optional[int] = None,
+    ):
         self.group_chat_id = group_chat_id          # ID группы, где идёт опрос
         self.message_id = message_id                # ID сообщения с кнопкой
+        self.cmid = cmid                            # conversation_message_id (для VK-бесед)
         self.lesson_title = lesson_title            # Название занятия
         self.admin_chat_id = admin_chat_id          # ID админа для отчёта
         self.active = True
